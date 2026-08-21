@@ -1,0 +1,229 @@
+{
+  "name": "Metrics Commentary Agent",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "b1000000-0000-4000-8000-000000000001",
+      "name": "Run metrics commentary",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM opportunities ORDER BY id;",
+        "options": {}
+      },
+      "id": "b1000000-0000-4000-8000-000000000002",
+      "name": "Fetch Opportunities (SELECT)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        220,
+        300
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PLACEHOLDER_SELECT_IN_UI",
+          "name": "SC RevOps Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// ── SWAP-POINT 2 of 3: METRICS LOGIC ─────────────────────────────────────────\n// Period-over-period reporting (no LLM here). To clone this agent for another\n// RevOps function, change: the SQL (fetch), THIS metrics block, and the prompt below.\n//\n// Windows (relative to today):\n//   current quarter = [today-90, today]     prior quarter = [today-180, today-90)\n//   close_date  -> bookings / win_rate / avg_deal_size / deal_count\n//   created_date -> pipeline_created\nconst DAY = 86400000;\nconst today = new Date(); today.setHours(0, 0, 0, 0);\nconst t = today.getTime();\nconst CUR_START   = t - 90  * DAY;\nconst PRIOR_START = t - 180 * DAY;\nconst PRIOR_END   = t - 90  * DAY;\n\nconst asTime    = (d) => d ? new Date(d).setHours(0, 0, 0, 0) : null;\nconst inCurrent = (ms) => ms !== null && ms >= CUR_START   && ms <= t;\nconst inPrior   = (ms) => ms !== null && ms >= PRIOR_START && ms <  PRIOR_END;\n\nfunction computePeriod(rows, which) {\n  const closeIn   = which === 'current' ? inCurrent : inPrior;\n  const createdIn = which === 'current' ? inCurrent : inPrior;\n  let bookings = 0, won = 0, lost = 0, pipeline_created = 0;\n  for (const o of rows) {\n    const amt   = Number(o.amount) || 0;\n    const stage = String(o.stage || '');\n    if (closeIn(asTime(o.close_date))) {\n      if (stage === 'ClosedWon')       { bookings += amt; won += 1; }\n      else if (stage === 'ClosedLost') { lost += 1; }\n    }\n    if (createdIn(asTime(o.created_date))) pipeline_created += amt;\n  }\n  const decided = won + lost;\n  return {\n    bookings,\n    win_rate:      decided ? won / decided : 0,   // 0..1\n    avg_deal_size: won ? bookings / won : 0,\n    deal_count:    won,\n    pipeline_created,\n    won_count:  won,\n    lost_count: lost\n  };\n}\n\nconst rows  = $input.all().map(i => i.json);\nconst cur   = computePeriod(rows, 'current');\nconst prior = computePeriod(rows, 'prior');\n\nconst round = (n, d = 0) => { const f = 10 ** d; return Math.round(n * f) / f; };\nconst pct   = (c, p) => p ? round(((c - p) / Math.abs(p)) * 100, 1) : (c ? 100 : 0);\n\nconst deltas = {\n  bookings_abs:         round(cur.bookings - prior.bookings),\n  bookings_pct:         pct(cur.bookings, prior.bookings),\n  win_rate_abs:         round(cur.win_rate - prior.win_rate, 4),   // fraction points\n  win_rate_pct:         pct(cur.win_rate, prior.win_rate),\n  avg_deal_size_abs:    round(cur.avg_deal_size - prior.avg_deal_size),\n  avg_deal_size_pct:    pct(cur.avg_deal_size, prior.avg_deal_size),\n  deal_count_abs:       cur.deal_count - prior.deal_count,\n  deal_count_pct:       pct(cur.deal_count, prior.deal_count),\n  pipeline_created_abs: round(cur.pipeline_created - prior.pipeline_created),\n  pipeline_created_pct: pct(cur.pipeline_created, prior.pipeline_created)\n};\n\nconst period_label = 'Current quarter vs prior quarter';\nconst money = (n) => '$' + Math.round(n).toLocaleString('en-US');\nconst rate  = (n) => (n * 100).toFixed(0) + '%';\nconst sign  = (n) => (n >= 0 ? '+' : '');\n\n// A compact, unambiguous facts block — the LLM must explain ONLY from these numbers.\nconst facts = [\n  `Period: ${period_label}.`,\n  `Bookings: ${money(cur.bookings)} vs ${money(prior.bookings)} (${sign(deltas.bookings_abs)}${money(deltas.bookings_abs)}, ${sign(deltas.bookings_pct)}${deltas.bookings_pct}%).`,\n  `Win rate: ${rate(cur.win_rate)} vs ${rate(prior.win_rate)} (${sign(deltas.win_rate_abs)}${round(deltas.win_rate_abs * 100, 1)} pts). Won ${cur.won_count}/${cur.won_count + cur.lost_count} vs ${prior.won_count}/${prior.won_count + prior.lost_count}.`,\n  `Avg deal size: ${money(cur.avg_deal_size)} vs ${money(prior.avg_deal_size)} (${sign(deltas.avg_deal_size_pct)}${deltas.avg_deal_size_pct}%).`,\n  `Deal count (won): ${cur.deal_count} vs ${prior.deal_count} (${sign(deltas.deal_count_abs)}${deltas.deal_count_abs}).`,\n  `Pipeline created: ${money(cur.pipeline_created)} vs ${money(prior.pipeline_created)} (${sign(deltas.pipeline_created_pct)}${deltas.pipeline_created_pct}%).`\n].join('\\n');\n\n// ── SWAP-POINT 3 of 3: PROMPT ────────────────────────────────────────────────\nconst prompt = [\n  'You are a RevOps analyst writing executive metrics commentary for a leadership review.',\n  'Respond with STRICT JSON ONLY, no prose, exactly:',\n  '{\"commentary\": string, \"drivers\": string[], \"watch_items\": string[]}.',\n  '- commentary: 3-4 sentence executive narrative — what changed vs last period and the likely why.',\n  '- drivers: the 2-3 biggest movers, each with its direction (up/down).',\n  '- watch_items: 1-3 things to watch next period.',\n  'Explain ONLY from the numbers given. Do NOT invent causes, accounts, or external events.',\n  '',\n  'Metrics:',\n  facts\n].join('\\n');\n\nreturn [ { json: { period_label, current: cur, prior, deltas, facts, prompt } } ];"
+      },
+      "id": "b1000000-0000-4000-8000-000000000003",
+      "name": "Compute Metrics",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:11434/api/generate",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"gemma3:4b\",\n  \"prompt\": {{ JSON.stringify($json.prompt) }},\n  \"stream\": false,\n  \"format\": \"json\",\n  \"options\": { \"temperature\": 0.2 }\n}",
+        "options": {}
+      },
+      "id": "b1000000-0000-4000-8000-000000000004",
+      "name": "Reason (Ollama gemma3:4b)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        300
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Parse the local LLM's JSON. If anything is off, synthesize commentary from the\n// computed deltas — so the run ALWAYS completes with a usable narrative.\nconst m = $('Compute Metrics').item.json;\nconst d = m.deltas;\nlet commentary, drivers, watch_items, source;\n\nconst round = (n, dp = 0) => { const f = 10 ** dp; return Math.round(n * f) / f; };\nconst money = (n) => '$' + Math.round(n).toLocaleString('en-US');\nconst sign  = (n) => (n >= 0 ? '+' : '');\nconst dir   = (n) => (n > 0 ? 'up' : n < 0 ? 'down' : 'flat');\n\ntry {\n  const raw = ($json.response ?? ($json.message && $json.message.content) ?? '').trim();\n  const parsed = JSON.parse(raw);\n  commentary  = String(parsed.commentary || '').trim();\n  drivers     = Array.isArray(parsed.drivers) ? parsed.drivers.map(String) : [];\n  watch_items = Array.isArray(parsed.watch_items) ? parsed.watch_items.map(String) : [];\n  if (!commentary || drivers.length === 0) throw new Error('missing fields');\n  source = 'llm';\n} catch (e) {\n  // Templated fallback built purely from the numbers.\n  commentary =\n    `Bookings ${dir(d.bookings_abs)} ${sign(d.bookings_pct)}${d.bookings_pct}% to ${money(m.current.bookings)} ` +\n    `while win rate went ${dir(d.win_rate_abs)} ${sign(round(d.win_rate_abs * 100, 1))} pts ` +\n    `(${round(m.current.win_rate * 100)}% vs ${round(m.prior.win_rate * 100)}%). ` +\n    `Average deal size is ${dir(d.avg_deal_size_abs)} (${money(m.current.avg_deal_size)}) and ` +\n    `pipeline created is ${dir(d.pipeline_created_abs)} ${sign(d.pipeline_created_pct)}${d.pipeline_created_pct}%.`;\n  const movers = [\n    { label: `Bookings ${dir(d.bookings_abs)} ${sign(d.bookings_pct)}${d.bookings_pct}%`, mag: Math.abs(d.bookings_pct) },\n    { label: `Win rate ${dir(d.win_rate_abs)} ${sign(round(d.win_rate_abs * 100, 1))} pts`, mag: Math.abs(d.win_rate_abs * 100) },\n    { label: `Avg deal size ${dir(d.avg_deal_size_abs)} ${sign(d.avg_deal_size_pct)}${d.avg_deal_size_pct}%`, mag: Math.abs(d.avg_deal_size_pct) },\n    { label: `Pipeline created ${dir(d.pipeline_created_abs)} ${sign(d.pipeline_created_pct)}${d.pipeline_created_pct}%`, mag: Math.abs(d.pipeline_created_pct) }\n  ].sort((a, b) => b.mag - a.mag).slice(0, 3).map(x => x.label);\n  drivers = movers;\n  watch_items = [];\n  if (d.win_rate_abs < 0) watch_items.push('Win rate is falling — review qualification and discounting.');\n  if (d.pipeline_created_abs < 0) watch_items.push('New pipeline creation is down — watch next-period coverage.');\n  if (watch_items.length === 0) watch_items.push('Sustain the trend and confirm it is not driven by one or two large deals.');\n  source = 'fallback';\n}\n\nreturn { json: { ...m, commentary, drivers, watch_items, commentary_source: source } };"
+      },
+      "id": "b1000000-0000-4000-8000-000000000005",
+      "name": "Parse LLM + Fallback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO metrics_reports (period_label, bookings, win_rate, avg_deal_size, deal_count, pipeline_created, bookings_delta, win_rate_delta, commentary, drivers, watch_items) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb);",
+        "options": {
+          "queryReplacement": "={{ [ $json.period_label, $json.current.bookings, $json.current.win_rate, $json.current.avg_deal_size, $json.current.deal_count, $json.current.pipeline_created, $json.deltas.bookings_abs, $json.deltas.win_rate_abs, $json.commentary, JSON.stringify($json.drivers), JSON.stringify($json.watch_items) ] }}"
+        }
+      },
+      "id": "b1000000-0000-4000-8000-000000000006",
+      "name": "Log Report (INSERT)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1100,
+        300
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "PLACEHOLDER_SELECT_IN_UI",
+          "name": "SC RevOps Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "d0000000-0000-4000-8000-000000000001",
+              "name": "notify_summary",
+              "value": "=Metrics Commentary · {{ $json.period_label }}\nBookings: ${{ Math.round($json.current.bookings).toLocaleString('en-US') }} ({{ $json.deltas.bookings_pct >= 0 ? '+' : '' }}{{ $json.deltas.bookings_pct }}%) · Win rate: {{ Math.round($json.current.win_rate * 100) }}% ({{ $json.deltas.win_rate_abs >= 0 ? '+' : '' }}{{ Math.round($json.deltas.win_rate_abs * 1000) / 10 }} pts) · Avg deal: ${{ Math.round($json.current.avg_deal_size).toLocaleString('en-US') }} ({{ $json.deltas.avg_deal_size_pct >= 0 ? '+' : '' }}{{ $json.deltas.avg_deal_size_pct }}%) · Won: {{ $json.current.deal_count }} · Pipeline created: ${{ Math.round($json.current.pipeline_created).toLocaleString('en-US') }} ({{ $json.deltas.pipeline_created_pct >= 0 ? '+' : '' }}{{ $json.deltas.pipeline_created_pct }}%)\nCommentary: {{ $json.commentary }}\nDrivers: {{ ($json.drivers || []).join(' · ') }}\nWatch: {{ ($json.watch_items || []).join(' · ') }}\n[source: {{ $json.commentary_source }}]",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "b1000000-0000-4000-8000-000000000007",
+      "name": "Compose Summary",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1320,
+        300
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "b1000000-0000-4000-8000-000000000008",
+      "name": "Notify (MOCK)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1540,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Run metrics commentary": {
+      "main": [
+        [
+          {
+            "node": "Fetch Opportunities (SELECT)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Opportunities (SELECT)": {
+      "main": [
+        [
+          {
+            "node": "Compute Metrics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Metrics": {
+      "main": [
+        [
+          {
+            "node": "Reason (Ollama gemma3:4b)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reason (Ollama gemma3:4b)": {
+      "main": [
+        [
+          {
+            "node": "Parse LLM + Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse LLM + Fallback": {
+      "main": [
+        [
+          {
+            "node": "Log Report (INSERT)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Report (INSERT)": {
+      "main": [
+        [
+          {
+            "node": "Compose Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compose Summary": {
+      "main": [
+        [
+          {
+            "node": "Notify (MOCK)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateId": "sc-agentic-revops-metrics-commentary-v1"
+  },
+  "tags": []
+}
