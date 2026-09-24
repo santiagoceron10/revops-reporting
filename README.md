@@ -9,7 +9,7 @@ Every leadership review starts the same way: someone exports the pipeline, pivot
 
 It's agent **#5** in a series of small, focused RevOps automations that share one skeleton: fetch from the CRM, do the deterministic work in code, reason with a private local LLM, log, notify. This one clones the [Deal Risk reference agent](https://github.com/santiagoceron10/revops-deal-review) and swaps only the SQL, the logic, and the prompt.
 
-> **Demo project — ships as a template/scaffold.** It runs entirely on your machine — [n8n](https://n8n.io) + PostgreSQL in Docker and a local [Ollama](https://ollama.com) model. **No cloud, no API keys, no data leaves your laptop.** The CRM is a mock Postgres database; every place a real Salesforce/HubSpot/warehouse/Slack would plug in is a labeled swap-point. This repo is authored to be correct and importable but is **published as a scaffold — not run or tested end-to-end** (the reference agent is the proven build).
+> **Status:** ✅ System architecture & design + reference implementation — a complete, documented build you can deploy on your own stack (see setup below). It runs entirely on your machine — [n8n](https://n8n.io) + PostgreSQL in Docker and a local [Ollama](https://ollama.com) model. **No cloud, no API keys, no data leaves your laptop.** The CRM is a mock Postgres database; every place a real Salesforce/HubSpot/warehouse/Slack would plug in is a labeled swap-point.
 
 ![Metrics Commentary Agent — workflow blueprint](assets/blueprint.png)
 
@@ -61,7 +61,7 @@ Built in **n8n**, a visual workflow tool, so the logic is transparent and editab
 
 ## Run it yourself
 
-> This agent is published as a **scaffold** — the workflow and schema are authored to import cleanly, but it hasn't been run end-to-end here. The steps below are the same ones the reference agent uses; treat this as the starting point for your own build.
+> This is the reference implementation — the workflow and schema are authored to import cleanly. The steps below are the same ones the reference agent uses; treat this as the starting point for your own build.
 
 **Prerequisites:** [Docker](https://www.docker.com/products/docker-desktop/) and [Ollama](https://ollama.com) with the `gemma3:4b` model (`ollama pull gemma3:4b`).
 

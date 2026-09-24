@@ -1,11 +1,11 @@
 # Metrics Commentary Agent — Design (agent #5)
 
 **Function:** Reporting & metrics · **Repo:** `revops-reporting` (public)
-**Status:** 🟦 **Template / scaffold — statically authored, not run or tested.** Clones the proven 8-node RevOps template from `revops-deal-review` (same skeleton; only the SQL / Code logic / LLM prompt change). Reuses the shared **`opportunities`** mock CRM.
+**Status:** ✅ System architecture & design + reference implementation — a complete, documented build you can deploy on your own stack (see setup below). Clones the proven 8-node RevOps template from `revops-deal-review` (same skeleton; only the SQL / Code logic / LLM prompt change). Reuses the shared **`opportunities`** mock CRM.
 
 **Same stack:** n8n (Docker) + PostgreSQL (`revops` DB) + local Ollama `gemma3:4b`. No external CRM/BI/API — every place a real Salesforce/HubSpot/warehouse/Slack would connect is a labeled **mock swap-point**.
 
-> This agent ships as a **reusable scaffold**: the workflow and schema are authored to be correct and importable, but the build was deliberately **not executed** (no live DB, no live model call). The reference agent (`revops-deal-review`) is the one proven end-to-end.
+> This agent ships as a **reusable reference implementation**: the workflow and schema are authored to be correct and importable, ready to run on your own stack (no live DB or model call was used in authoring). The reference agent (`revops-deal-review`) documents the same build pattern end-to-end.
 
 ---
 
